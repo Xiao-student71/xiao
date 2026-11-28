@@ -1,0 +1,23 @@
+# 编译产物
+build/
+bin/
+*.o
+*.obj
+*.exe
+*.out
+
+# Rust
+target/
+
+# Zig
+zig-cache/
+zig-out/
+
+# 截图和临时文件
+*.png
+!screenshots/*.png
+*.tmp
+
+# 编辑器
+.vscode/
+.idea/

@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+
+HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+export AIM_RUNTIME_DIR="$HERE/usr/share/autoaim-contingency-contract"
+export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+
+exec "$HERE/usr/bin/autoaim-contingency-contract" "$@"
