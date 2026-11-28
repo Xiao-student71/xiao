@@ -1,8 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Autoaim Contingency Contract
-Comment=RoboMaster vision algorithm simulator
-Exec=autoaim-contingency-contract
-Icon=autoaim-contingency-contract
-Terminal=false
-Categories=Game;Simulation;
