@@ -101,19 +101,13 @@ int main()
     cv::copyMakeBorder(roi, roi, 7, 7, 3, 3, cv::BORDER_CONSTANT, cv::Scalar(255, 255, 255)); 
     //暂时忽略边缘梯度，直接进行二值化
 
-    //3.二值化，手动阈值（图片背景分明单调，应试），100
+    //3.二值化，手动阈值（图片背景分明单调，应试），80
     
-    cv::Mat binary_a;
-    cv::Mat binary_b;
     cv::Mat binary;
     //取亮色
-    cv::threshold(roi, binary_a, 100, 255, cv::THRESH_BINARY);
-    //去数字3，即去最亮色
-    cv::threshold(roi, binary_b, 200, 255, cv::THRESH_BINARY_INV);
-    //将两图像进行按位与操作，得到最终二值化图像
-    cv::bitwise_and(binary_a, binary_b, binary);
+    cv::threshold(roi, binary, 75, 255, cv::THRESH_BINARY);
     //对图片进行imwrite看看效果
-    cv::imwrite("/home/xiao/binary/binary_" + std::to_string(cnt++) + ".png", roi);
+    cv::imwrite("/home/xiao/binary/binary_" + std::to_string(cnt++) + ".png", binary);
 
     //控制指令
     ControlCmd cmd;
