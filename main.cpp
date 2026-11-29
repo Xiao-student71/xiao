@@ -120,15 +120,19 @@ int main()
     std::vector<std::vector<cv::Point>> contours;
     cv::findContours(binary, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
 
-    //6.筛选：面积>15，且高/宽>1.5（灯条是竖长条，数字3是方胖块）
+    //6.筛选：面积>15，且高/宽>4（灯条是竖长条，数字3是方胖块），此处由ai辅助生成
     std::vector<std::vector<cv::Point>> filtered_contours;
     for (const auto& contour : contours) {
-        double area = cv::contourArea(contour);
-        cv::Rect box = cv::boundingRect(contour);
-        if (area > 15 && box.height > box.width * 1.5) {
-            filtered_contours.push_back(contour);
-        }
+        if(cv::contourArea(contour) < 20)continue;
+        cv::RotatedRect rbox = cv::minAreaRect(contour);
+        const float w=rbox.size.width,h=rbox.size.height;
+        const float aspect = std::max(w,h)/std::min(w,h);
+        if(aspect>8.0f||aspect<1.5f)continue;
+        const double extent = cv::contourArea(contour) / (w * h);
+        if(extent<0.5)continue;
+        filtered_contours.push_back(contour);
     }
+    
     //对图片进行imwrite看看效果
     cv::imwrite("/home/xiao/binary/binary_" + std::to_string(cnt++) + ".png", binary);
     //控制指令
