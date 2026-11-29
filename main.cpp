@@ -80,7 +80,9 @@ int main()
         if(consume_frame(meta->frame,frame))
     {
         const uint8_t* rgb=image_pool+frame.buffer_id*IMAGE_SIZE;
-        cv::Mat img(1080,1440,CV_8UC3,(void*)rgb);
+        cv::Mat rgb_img(1080,1440,CV_8UC3,(void*)rgb);
+        cv::Mat img;
+        cv::cvtColor(rgb_img, img, cv::COLOR_RGB2BGR);
         cv::imwrite("/home/xiao/t_p/frame_" + std::to_string(cnt++) + ".png", img);
         std::cout << "saved " << cnt << std::endl;
         cv::waitKey(1);
@@ -92,23 +94,43 @@ int main()
     uint16_t w=1440;
     uint16_t h=1080;
     cv::Mat roi=img(cv::Rect(x,y,w,h));
-    //2.去噪
-    //灰度化
-    cv::cvtColor(roi,roi,cv::COLOR_BGR2GRAY);
-    //GaussianBlur，7*7核，成本稍低，用作实验
-    cv::GaussianBlur(roi, roi, cv::Size(7, 7), 0);
-    //边缘处理，采用补常数法，白边。注：此处指令由Copilot生成
-    cv::copyMakeBorder(roi, roi, 7, 7, 3, 3, cv::BORDER_CONSTANT, cv::Scalar(255, 255, 255)); 
-    //暂时忽略边缘梯度，直接进行二值化
-
-    //3.二值化，手动阈值（图片背景分明单调，应试），80
     
-    cv::Mat binary;
-    //取亮色
-    cv::threshold(roi, binary, 75, 255, cv::THRESH_BINARY);
+    
+    //2.不做高斯模糊：3*3模糊会把灯条的蓝色糊到相邻像素，
+    //  反而让掩膜向数字3扩散，造成粘连；HSV分割本身已经很干净
+
+    //3.颜色分割（关键改动）
+    //灰度化后灯条≈140、数字3≈132，灰度阈值永远分不开两者；
+    //灯条是蓝色，饱和度S≈150~220；数字3是灰白，S只有≈55~70
+    cv::Mat hsv;
+    cv::cvtColor(roi, hsv, cv::COLOR_BGR2HSV);
+    std::vector<cv::Mat> hsv_ch;
+    cv::split(hsv, hsv_ch);              // hsv_ch[0]=H [1]=S [2]=V
+    cv::Mat mask_s, mask_v, binary;
+    cv::threshold(hsv_ch[1], mask_s, 100, 255, cv::THRESH_BINARY);  // S>100：滤掉白色数字3（数字3的S只有55~70）
+    cv::threshold(hsv_ch[2], mask_v, 150, 255, cv::THRESH_BINARY);  // V>150：只留灯条亮芯，滤掉光晕/暗背景
+    cv::bitwise_and(mask_s, mask_v, binary);
+
+    //4.形态学处理：只用 1*3 的竖条核做闭运算，补灯条的竖向断点；
+    //  不用3*3/5*5：竖条只有2~5像素宽，会被腐蚀掉；横向膨胀会把灯条糊到数字3上
+    cv::Mat k1 = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(1, 3));
+    cv::morphologyEx(binary, binary, cv::MORPH_CLOSE, k1);
+
+    //5.检索，用RETR_EXTERNAL
+    std::vector<std::vector<cv::Point>> contours;
+    cv::findContours(binary, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+
+    //6.筛选：面积>15，且高/宽>1.5（灯条是竖长条，数字3是方胖块）
+    std::vector<std::vector<cv::Point>> filtered_contours;
+    for (const auto& contour : contours) {
+        double area = cv::contourArea(contour);
+        cv::Rect box = cv::boundingRect(contour);
+        if (area > 15 && box.height > box.width * 1.5) {
+            filtered_contours.push_back(contour);
+        }
+    }
     //对图片进行imwrite看看效果
     cv::imwrite("/home/xiao/binary/binary_" + std::to_string(cnt++) + ".png", binary);
-
     //控制指令
     ControlCmd cmd;
     cmd.frame_id=frame.frame_id;
