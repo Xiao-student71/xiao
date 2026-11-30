@@ -76,6 +76,14 @@ int main()
     const uint8_t* rgb=nullptr;
     //持续读取
     int cnt=0;
+    //预测用的跨帧状态：必须放在 while 循环外，否则每帧都被清零
+    int    frames = 0;            // 已累计的有效帧数（只增不减）
+    int    n    = 0;              // 最近3帧的写指针 0/1/2
+    double sx[3] = {0,0,0};       // 最近3帧装甲板中点的x
+    double sy[3] = {0,0,0};       // 最近3帧装甲板中点的y
+    double st[3] = {0,0,0};       // 对应时间(ms)
+    double pxa = 0, pxv = 0;      // 平滑后的x加速度、速度
+    double pya = 0, pyv = 0;      // 平滑后的y加速度、速度
     while(true)
     {
         if(consume_frame(meta->frame,frame))
@@ -86,7 +94,7 @@ int main()
         cv::cvtColor(rgb_img, img, cv::COLOR_RGB2BGR);
         cv::imwrite("/home/xiao/t_p/frame_" + std::to_string(cnt++) + ".png", img);
         std::cout << "saved " << cnt << std::endl;
-        cv::waitKey(1);
+        cv::waitKey(200);
     
     //图像解析部分，考虑后续使用双线程
     //1.ROI.范围暂为(0,0,1440,1080)，后续调整相关算法
@@ -164,14 +172,46 @@ int main()
     if (bi >= 0 && bj >= 0) {
         filtered_contours.push_back(contours[bi]);
         filtered_contours.push_back(contours[bj]);
-        cv::Rect b1 = cv::boundingRect(contours[bi]);
-        cv::Rect b2 = cv::boundingRect(contours[bj]);
-        std::cout << "pair: (" << b1.x << "," << b1.y << ")-(" << (b1.x+b1.width) << "," << (b1.y+b1.height)
-                  << ") (" << b2.x << "," << b2.y << ")-(" << (b2.x+b2.width) << "," << (b2.y+b2.height)
-                  << ") score=" << best_score << std::endl;
+
+        //1.计算中点
+        cv::Moments ma = cv::moments(contours[bi]);
+        cv::Moments mb = cv::moments(contours[bj]);
+        if (ma.m00 > 0 && mb.m00 > 0) {
+            double cx = 0.5 * (ma.m10 / ma.m00 + mb.m10 / mb.m00);
+            double cy = 0.5 * (ma.m01 / ma.m00 + mb.m01 / mb.m00);
+            double t  = frame.timestamp_us / 1e6;
+
+            //2.预测，暂定发射+子弹运行时间为1s
+            if (frames < 3) {
+                sx[frames] = cx; sy[frames] = cy; st[frames] = t;
+            } else {
+                sx[0]=sx[1]; sx[1]=sx[2]; sy[0]=sy[1]; sy[1]=sy[2]; st[0]=st[1]; st[1]=st[2];
+                sx[2]=cx; sy[2]=cy; st[2]=t;
+            }
+            frames++;
+            if (frames >= 3 && st[2] > st[1] && st[1] > st[0]) {
+                double dt1 = st[2]-st[1], dt2 = st[1]-st[0];
+                double vx = (sx[2]-sx[1])/dt1, vx0 = (sx[1]-sx[0])/dt2;
+                double vy = (sy[2]-sy[1])/dt1, vy0 = (sy[1]-sy[0])/dt2;
+                double ax = (vx-vx0) / ((dt1+dt2)/2.0);
+                double ay = (vy-vy0) / ((dt1+dt2)/2.0);
+                if (frames == 3) { pxa=ax; pxv=vx; pya=ay; pyv=vy; }
+                else {
+                    pxa=0.7*ax+0.3*pxa; pxv=0.7*vx+0.3*pxv;
+                    pya=0.7*ay+0.3*pya; pyv=0.7*vy+0.3*pyv;
+                }
+                double lead = 1000.0;   // ms
+                double pred_x = sx[2] + pxv*lead + 0.5*pxa*lead*lead;
+                double pred_y = sy[2] + pyv*lead + 0.5*pya*lead*lead;
+                std::cout << "now(" << sx[2] << "," << sy[2] << ") pred("
+                          << pred_x << "," << pred_y << ") v(" << pxv << "," << pyv << ")" << std::endl;
+            } else {
+                std::cout << "now(" << cx << "," << cy << ") frames=" << frames << std::endl;
+            }
+        }
+        //当前仅进行预测，暂未应用卡尔曼滤波
+        //目前没想到怎么验证预测值
     }
-    //对图片进行imwrite看看效果
-    cv::imwrite("/home/xiao/binary/binary_" + std::to_string(cnt++) + ".png", binary);
     //控制指令
     ControlCmd cmd;
     cmd.frame_id=frame.frame_id;
