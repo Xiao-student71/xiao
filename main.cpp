@@ -105,6 +105,8 @@ int main()
     double sz[3] = {0,0,0};       // 最近3帧装甲板距离Z
     double pza = 0, pzv = 0;      // 平滑后的z加速度、速度
     double yaw_out = 0.0, pitch_out = 0.0;   // 最近一次解算出的控制角（跨帧保持，没目标时不会把云台拉回0）
+    double yaw_rate = 0.0, pitch_rate = 0.0; // 最近一次解算出的角速度(rad/s)，用于记忆跟踪
+    double last_ang_t = 0.0;                 // 上次更新角度的时刻(ms)
     while(true)
     {
         if(consume_frame(meta->frame,frame))
@@ -115,7 +117,8 @@ int main()
         cv::cvtColor(rgb_img, img, cv::COLOR_RGB2BGR);
         cv::imwrite("/home/xiao/t_p/frame_" + std::to_string(cnt++) + ".png", img);
         std::cout << "saved " << cnt << std::endl;
-        cv::waitKey(100);
+        bool detected = false;   // 这一帧有没有配出装甲板
+
     //--------------------------------------------------------------------------------------------------------------------------------
     //图像解析部分，考虑后续使用双线程
     //1.ROI.范围暂为(0,0,1440,1080)，后续调整相关算法
@@ -240,13 +243,14 @@ int main()
                     pya=0.7*ay+0.3*pya; pyv=0.7*vy+0.3*pyv;
                     pza=0.7*az+0.3*pza; pzv=0.7*vz+0.3*pzv;
                 }
-                double lead = cz/v_shoot*1000.0+50;   // ms（cz单位m，v_shoot单位m/s，乘1000换成ms）
+                double latency = (st[2] > st[1]) ? (st[2]-st[1]) : 0.0;   // 控制滞后≈一帧间隔(ms)
+                double lead = cz/v_shoot*1000.0+50+latency;   // ms（cz单位m，v_shoot单位m/s，乘1000换成ms）
                 double pred_z = sz[2] + pzv*lead + 0.5*pza*lead*lead;
-                lead = pred_z/v_shoot*1000.0;
+                lead = pred_z/v_shoot*1000.0+50+latency;
                 pred_z = sz[2] + pzv*lead + 0.5*pza*lead*lead;
                 double pred_x = sx[2] + pxv*lead + 0.5*pxa*lead*lead;
                 double pred_y = sy[2] + pyv*lead + 0.5*pya*lead*lead;
-                
+                double dy=4.90*(lead/1000.0)*(lead/1000.0);   // 下坠量: 0.5*g*t^2，lead 是ms，先换成秒
                 std::cout << "now(" << sx[2] << "," << sy[2] << "," << sz[2] << ") pred("
                           << pred_x << "," << pred_y << "," << pred_z << ") v("
                           << pxv << "," << pyv << "," << pzv<< ")" << std::endl;
@@ -254,15 +258,15 @@ int main()
             double fx=1303.675324;
             double fy=1303.675324;
             double f_x=pred_x-720.0;      //右为正
-            double f_y=pred_y-580.0;      //下为正,未引用重力，暂用增量代替
+            double f_y=pred_y-540.0-dy;      //下为正,未引用重力，暂用增量代替
             //相机系：x右 y下 z前
-            if(f_x>-150&&f_x<150&&f_y>-120&&f_y<120)
+            ///补充发弹条件
+            if(f_x>-50&&f_x<50&&f_y>-40&&f_y<40)
             {
                 shoot=true;
             }
             Eigen::Vector3d p_cam(f_x/fx, f_y/fy, 1.0);
             p_cam.normalize();
-            //乘上距离再换算到云台系(前,左,上)，最后加相机相对云台的平移(米)
             Eigen::Vector3d p_imu(
                  pred_z * p_cam.z(),      //前
                 -pred_z * p_cam.x(),      //左
@@ -276,8 +280,20 @@ int main()
                 frame.gimbal_quat[3]
             );
             Eigen::Vector3d p_world = gimbal * p_imu;
-            yaw_out   = std::atan2(p_world.y(),p_world.x());
-            pitch_out = std::atan2(p_world.z(),std::hypot(p_world.x(),p_world.y()));
+            double new_yaw   = std::atan2(p_world.y(),p_world.x());
+            double new_pitch = std::atan2(p_world.z(),std::hypot(p_world.x(),p_world.y()));
+            //用相邻两次解算的差商更新角速度，供无检出帧继续外推
+            if (last_ang_t > 0 && t > last_ang_t) {
+                double dts = (t - last_ang_t) / 1000.0;
+                yaw_rate   = (new_yaw   - yaw_out)   / dts;
+                pitch_rate = (new_pitch - pitch_out) / dts;
+                if (yaw_rate   >  5.0) yaw_rate   =  5.0;   if (yaw_rate   < -5.0) yaw_rate   = -5.0;
+                if (pitch_rate >  5.0) pitch_rate =  5.0;   if (pitch_rate < -5.0) pitch_rate = -5.0;
+            }
+            yaw_out   = new_yaw;
+            pitch_out = new_pitch;
+            last_ang_t = t;
+            detected = true;
     //先不管俯仰角
             } else {
                 std::cout << "now(" << cx << "," << cy <<","<<cz<< ") frames=" << frames << std::endl;
@@ -287,12 +303,26 @@ int main()
         }
         //lead采用迭代两次的方法，暂时忽略阻力和俯仰角
         //当前仅进行预测，暂未应用卡尔曼滤波
-        
+        `
     }
 
 
 
     
+        //5.记忆跟踪：这一帧没检出目标时，用最近一次角速度继续外推云台角
+        {
+            double tpub = frame.timestamp_us / 1e6;
+            if (!detected && last_ang_t > 0 && tpub > last_ang_t) {
+                double dt = (tpub - last_ang_t) / 1000.0;
+                if (dt > 1.5) dt = 1.5;                    //无检出太久就不再外推，避免飞掉
+                yaw_out   += yaw_rate   * dt;
+                pitch_out += pitch_rate * dt;
+                if (yaw_out   >  1.2) yaw_out   =  1.2;    if (yaw_out   < -1.2) yaw_out   = -1.2;
+                if (pitch_out >  0.6) pitch_out =  0.6;    if (pitch_out < -0.6) pitch_out = -0.6;
+                last_ang_t = tpub;
+            }
+        }
+
         //控制指令：这一帧算没算出目标都要回，否则仿真器会停在“等待自瞄帧”不再发下一帧
         ControlCmd cmd;
         cmd.frame_id = frame.frame_id;
