@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstddef>
 #include <cstring>
+#include <cmath>
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -120,19 +121,55 @@ int main()
     std::vector<std::vector<cv::Point>> contours;
     cv::findContours(binary, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
 
-    //6.筛选：面积>15，且高/宽>4（灯条是竖长条，数字3是方胖块），此处由ai辅助生成
-    std::vector<std::vector<cv::Point>> filtered_contours;
-    for (const auto& contour : contours) {
-        if(cv::contourArea(contour) < 20)continue;
+    //6.筛选：先留出所有"竖长条"候选，再按几何配对挑出中间那两根
+    struct BarInfo {
+        int idx;              // contours 下标
+        cv::Rect box;
+        float h, cx, cy;      // 灯条长度、中心
+    };
+    std::vector<BarInfo> bars;
+    for (int i = 0; i < (int)contours.size(); i++) {
+        const auto& contour = contours[i];
+        double area = cv::contourArea(contour);
+        if (area < 8) continue;                          // 远距离灯条只有十几像素，原来的20会把候选全滤掉
         cv::RotatedRect rbox = cv::minAreaRect(contour);
-        const float w=rbox.size.width,h=rbox.size.height;
-        const float aspect = std::max(w,h)/std::min(w,h);
-        if(aspect>8.0f||aspect<1.5f)continue;
-        const double extent = cv::contourArea(contour) / (w * h);
-        if(extent<0.5)continue;
-        filtered_contours.push_back(contour);
+        float bw = rbox.size.width, bh = rbox.size.height;
+        if (bw < 1.0f || bh < 1.0f) continue;
+        float h = std::max(bw, bh), w = std::min(bw, bh);
+        float aspect = h / w;
+        if (aspect < 1.5f || aspect > 12.0f) continue;   // 1像素宽的远距离灯条 aspect 能到10，上限放到12
+        double extent = area / (double)(bw * bh);
+        if (extent < 0.4) continue;                      // 斜侧面灯条填充率低，先被这条剔掉
+        cv::Rect box = cv::boundingRect(contour);
+        bars.push_back({i, box, h, box.x + box.width * 0.5f, box.y + box.height * 0.5f});
     }
-    
+
+    //中间两根：高度接近、上下沿对齐、间距约为灯条高度的2.2倍（中间正好夹着数字3）
+    std::vector<std::vector<cv::Point>> filtered_contours;
+    float best_score = 1e9f;
+    int bi = -1, bj = -1;
+    for (int i = 0; i < (int)bars.size(); i++) {
+        for (int j = i + 1; j < (int)bars.size(); j++) {
+            float hAvg = 0.5f * (bars[i].h + bars[j].h);
+            if (hAvg < 4.0f) continue;
+            float gap = std::fabs(bars[i].cx - bars[j].cx);
+            float dy  = std::fabs(bars[i].cy - bars[j].cy);
+            float dh  = std::fabs(bars[i].h  - bars[j].h);
+            if (gap < 1.2f * hAvg || gap > 3.5f * hAvg) continue;   // 太近=同一根断裂，太远=侧板灯条
+            if (dy  > 0.35f * hAvg) continue;                        // 上下沿不齐的是斜侧板
+            float score = dh / hAvg + dy / hAvg + std::fabs(gap - 2.2f * hAvg) / hAvg;
+            if (score < best_score) { best_score = score; bi = bars[i].idx; bj = bars[j].idx; }
+        }
+    }
+    if (bi >= 0 && bj >= 0) {
+        filtered_contours.push_back(contours[bi]);
+        filtered_contours.push_back(contours[bj]);
+        cv::Rect b1 = cv::boundingRect(contours[bi]);
+        cv::Rect b2 = cv::boundingRect(contours[bj]);
+        std::cout << "pair: (" << b1.x << "," << b1.y << ")-(" << (b1.x+b1.width) << "," << (b1.y+b1.height)
+                  << ") (" << b2.x << "," << b2.y << ")-(" << (b2.x+b2.width) << "," << (b2.y+b2.height)
+                  << ") score=" << best_score << std::endl;
+    }
     //对图片进行imwrite看看效果
     cv::imwrite("/home/xiao/binary/binary_" + std::to_string(cnt++) + ".png", binary);
     //控制指令
