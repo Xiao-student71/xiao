@@ -143,7 +143,7 @@ int main()
         cv::Rect box = cv::boundingRect(contour);
         bars.push_back({i, box, h, box.x + box.width * 0.5f, box.y + box.height * 0.5f});
     }
-
+    //
     //中间两根：高度接近、上下沿对齐、间距约为灯条高度的2.2倍（中间正好夹着数字3）
     std::vector<std::vector<cv::Point>> filtered_contours;
     float best_score = 1e9f;
