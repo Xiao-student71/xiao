@@ -9,6 +9,5 @@ find_package(Eigen3 REQUIRED)
 
 add_executable(test_app main.cpp)
 target_include_directories(test_app PRIVATE ${OpenCV_INCLUDE_DIRS})
-target_link_libraries(test_app PRIVATE ${OpenCV_LIBS})
-target_link_libraries(test_app Eigen3::Eigen)
+target_link_libraries(test_app PRIVATE ${OpenCV_LIBS} Eigen3::Eigen)
 
