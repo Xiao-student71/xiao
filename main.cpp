@@ -7,6 +7,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/mman.h>
+#include <Eigen/Geometry>
 #include <opencv2/opencv.hpp>
 #define v_shoot 20.0
 struct pnp
@@ -21,6 +22,7 @@ struct pnp
     uint16_t w_px;
     uint16_t w_py;
 };//貌似测评软件用不到小孔成像？
+//注：写这里的时候对fx的理解有误，后面将pnp_armour.fx认作像素单位的距离，fx认作焦距
 
 static const char* META_PATH = "/tmp/autoaim_contingency_contract_meta";
 static const char* POOL_PATH = "/tmp/autoaim_contingency_contract_image_pool";
@@ -66,6 +68,7 @@ int main()
             break;
         }
     }
+    //--------------------------------------------------------------------------------------------------------------------------------
     //2.mmap
     //meta
     ShmMetaRegion* meta = (ShmMetaRegion*)mmap(nullptr,264,PROT_READ | PROT_WRITE, MAP_SHARED, fd_meta, 0);
@@ -83,6 +86,7 @@ int main()
     std::cout<<"meta->header.version: "<<meta->header.version<<std::endl;
     std::cout<<"meta->header.created_ns: "<<meta->header.created_ns<<std::endl;
     //3.read image
+    //----------------------------------------------------------------------------------------------------------------------------------
     //初始化
     uint8_t rd=meta->frame.read_idx;
     FrameMeta frame= meta->frame.slots[rd];
@@ -110,7 +114,7 @@ int main()
         cv::imwrite("/home/xiao/t_p/frame_" + std::to_string(cnt++) + ".png", img);
         std::cout << "saved " << cnt << std::endl;
         cv::waitKey(200);
-    
+    //--------------------------------------------------------------------------------------------------------------------------------
     //图像解析部分，考虑后续使用双线程
     //1.ROI.范围暂为(0,0,1440,1080)，后续调整相关算法
     uint16_t x=0;
@@ -189,7 +193,7 @@ int main()
     if (bi >= 0 && bj >= 0) {
         filtered_contours.push_back(contours[bi]);
         filtered_contours.push_back(contours[bj]);
-        //位姿解算部分
+        //算距离
         cv::Moments ma = cv::moments(contours[bi]);
         cv::Moments mb = cv::moments(contours[bj]);
         pnp pnp_armour;
@@ -244,22 +248,52 @@ int main()
                 std::cout << "now(" << sx[2] << "," << sy[2] << "," << sz[2] << ") pred("
                           << pred_x << "," << pred_y << "," << pred_z << ") v("
                           << pxv << "," << pyv << "," << pzv<< ")" << std::endl;
-            } else {
-                std::cout << "now(" << cx << "," << cy <<","<<cz<< ") frames=" << frames << std::endl;
-            }
-        }
-        //lead采用迭代两次的方法
-        //当前仅进行预测，暂未应用卡尔曼滤波
-        //目前没想到怎么验证预测值
-    }
+            //坐标变换f--final，本人对四元角理解还不够，此部分用AI辅助生成
+            double fx=1303.675324;
+            double fy=1303.675324;
+            double f_x=pred_x-720;
+            double f_y=pred_y-540;
+            Eigen::Vector3d p_cam(
+                f_x/fx,
+                f_y/fy,
+                1.0
+            );
+            p_cam.normalize();
+            Eigen::Vector3d p_imu = p_cam + Eigen::Vector3d(0.060025, 0.002017, 0.196342);
+            
+            Eigen::Quaterniond gimbal(
+                frame.gimbal_quat[0],
+                frame.gimbal_quat[1],
+                frame.gimbal_quat[2],
+                frame.gimbal_quat[3]
+            );
+            Eigen::Vector3d p_world = gimbal * p_imu;
+            double yaw = std::atan2(p_world.y(),p_world.x());
+            double pitch = std::atan2(p_world.z(),std::hypot(p_world.x(),p_world.y()));
     //控制指令
     ControlCmd cmd;
     cmd.frame_id=frame.frame_id;
     cmd.mode=1;
-    cmd.target_yaw=0.0f;
-    cmd.target_pitch=0.0f;
-
+    cmd.target_yaw=yaw;
+    cmd.target_pitch=pitch;
+    cmd.mode=2;
+    cmd.mode=0;
     publish_control(meta->control,cmd);
+    //先不管俯仰角
+            } else {
+                std::cout << "now(" << cx << "," << cy <<","<<cz<< ") frames=" << frames << std::endl;
+            }
+    
+           
+        }
+        //lead采用迭代两次的方法，暂时忽略阻力和俯仰角
+        //当前仅进行预测，暂未应用卡尔曼滤波
+        
+    }
+
+
+
+    
     }
     }
     return 0;
