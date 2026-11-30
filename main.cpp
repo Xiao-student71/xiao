@@ -9,6 +9,19 @@
 #include <sys/mman.h>
 #include <opencv2/opencv.hpp>
 
+struct pnp
+{
+    double u;
+    double v;
+    double fx1;
+    double fx2;
+    double fy;
+    double W;
+    double Z;
+    uint16_t w_px;
+    uint16_t w_py;
+};//貌似测评软件用不到小孔成像？
+
 static const char* META_PATH = "/tmp/autoaim_contingency_contract_meta";
 static const char* POOL_PATH = "/tmp/autoaim_contingency_contract_image_pool";
 
@@ -84,6 +97,8 @@ int main()
     double st[3] = {0,0,0};       // 对应时间(ms)
     double pxa = 0, pxv = 0;      // 平滑后的x加速度、速度
     double pya = 0, pyv = 0;      // 平滑后的y加速度、速度
+    double sz[3] = {0,0,0};       // 最近3帧装甲板距离Z
+    double pza = 0, pzv = 0;      // 平滑后的z加速度、速度
     while(true)
     {
         if(consume_frame(meta->frame,frame))
@@ -139,7 +154,7 @@ int main()
     for (int i = 0; i < (int)contours.size(); i++) {
         const auto& contour = contours[i];
         double area = cv::contourArea(contour);
-        if (area < 8) continue;                          // 远距离灯条只有十几像素，原来的20会把候选全滤掉
+        if (area < 4) continue;
         cv::RotatedRect rbox = cv::minAreaRect(contour);
         float bw = rbox.size.width, bh = rbox.size.height;
         if (bw < 1.0f || bh < 1.0f) continue;
@@ -156,6 +171,7 @@ int main()
     std::vector<std::vector<cv::Point>> filtered_contours;
     float best_score = 1e9f;
     int bi = -1, bj = -1;
+    //遍历一遍找配对
     for (int i = 0; i < (int)bars.size(); i++) {
         for (int j = i + 1; j < (int)bars.size(); j++) {
             float hAvg = 0.5f * (bars[i].h + bars[j].h);
@@ -169,46 +185,67 @@ int main()
             if (score < best_score) { best_score = score; bi = bars[i].idx; bj = bars[j].idx; }
         }
     }
+    
     if (bi >= 0 && bj >= 0) {
         filtered_contours.push_back(contours[bi]);
         filtered_contours.push_back(contours[bj]);
-
-        //1.计算中点
+        //位姿解算部分
         cv::Moments ma = cv::moments(contours[bi]);
         cv::Moments mb = cv::moments(contours[bj]);
+        pnp pnp_armour;
+        cv::Rect r1 = cv::boundingRect(contours[bi]);
+        cv::Rect r2 = cv::boundingRect(contours[bj]);
+        pnp_armour.fx1 = std::min((double)r1.x, (double)r2.x);
+        pnp_armour.fx2 = std::max((double)(r1.x+r1.width), (double)(r2.x+r2.width));
+        pnp_armour.fy  = 0.5 * ((r1.y + r1.height*0.5) + (r2.y + r2.height*0.5));
+        //暂且信任考核软件里的敌方距离
+        //后续证明这个距离不可信，我让黑化大肥鱼测试几次估算一下装甲板宽度
+        //W估计为0.125 结合标准小装甲板尺寸，定为136
+        pnp_armour.w_px=(uint16_t)(pnp_armour.fx2-pnp_armour.fx1);
+        pnp_armour.W=0.136;
+        pnp_armour.Z=1440* pnp_armour.W/pnp_armour.w_px;
+        //1.计算中点
+        
         if (ma.m00 > 0 && mb.m00 > 0) {
             double cx = 0.5 * (ma.m10 / ma.m00 + mb.m10 / mb.m00);
             double cy = 0.5 * (ma.m01 / ma.m00 + mb.m01 / mb.m00);
             double t  = frame.timestamp_us / 1e6;
 
             //2.预测，暂定发射+子弹运行时间为1s
+            double cz = pnp_armour.Z;
             if (frames < 3) {
-                sx[frames] = cx; sy[frames] = cy; st[frames] = t;
+                sx[frames] = cx; sy[frames] = cy; sz[frames] = cz; st[frames] = t;
             } else {
-                sx[0]=sx[1]; sx[1]=sx[2]; sy[0]=sy[1]; sy[1]=sy[2]; st[0]=st[1]; st[1]=st[2];
-                sx[2]=cx; sy[2]=cy; st[2]=t;
+                sx[0]=sx[1]; sx[1]=sx[2]; sy[0]=sy[1]; sy[1]=sy[2]; sz[0]=sz[1]; sz[1]=sz[2]; st[0]=st[1]; st[1]=st[2];
+                sx[2]=cx; sy[2]=cy; sz[2]=cz; st[2]=t;
             }
             frames++;
             if (frames >= 3 && st[2] > st[1] && st[1] > st[0]) {
                 double dt1 = st[2]-st[1], dt2 = st[1]-st[0];
                 double vx = (sx[2]-sx[1])/dt1, vx0 = (sx[1]-sx[0])/dt2;
                 double vy = (sy[2]-sy[1])/dt1, vy0 = (sy[1]-sy[0])/dt2;
+                double vz = (sz[2]-sz[1])/dt1, vz0 = (sz[1]-sz[0])/dt2;
                 double ax = (vx-vx0) / ((dt1+dt2)/2.0);
                 double ay = (vy-vy0) / ((dt1+dt2)/2.0);
-                if (frames == 3) { pxa=ax; pxv=vx; pya=ay; pyv=vy; }
+                double az = (vz-vz0) / ((dt1+dt2)/2.0);
+                if (frames == 3) { pxa=ax; pxv=vx; pya=ay; pyv=vy; pza=az; pzv=vz; }
                 else {
                     pxa=0.7*ax+0.3*pxa; pxv=0.7*vx+0.3*pxv;
                     pya=0.7*ay+0.3*pya; pyv=0.7*vy+0.3*pyv;
+                    pza=0.7*az+0.3*pza; pzv=0.7*vz+0.3*pzv;
                 }
                 double lead = 1000.0;   // ms
                 double pred_x = sx[2] + pxv*lead + 0.5*pxa*lead*lead;
                 double pred_y = sy[2] + pyv*lead + 0.5*pya*lead*lead;
-                std::cout << "now(" << sx[2] << "," << sy[2] << ") pred("
-                          << pred_x << "," << pred_y << ") v(" << pxv << "," << pyv << ")" << std::endl;
+                double pred_z = sz[2] + pzv*lead + 0.5*pza*lead*lead;
+                std::cout << "now(" << sx[2] << "," << sy[2] << "," << sz[2] << ") pred("
+                          << pred_x << "," << pred_y << "," << pred_z << ") v("
+                          << pxv << "," << pyv << "," << pzv << ")" << std::endl;
             } else {
                 std::cout << "now(" << cx << "," << cy << ") frames=" << frames << std::endl;
             }
         }
+        //先不管t，一会算
         //当前仅进行预测，暂未应用卡尔曼滤波
         //目前没想到怎么验证预测值
     }
