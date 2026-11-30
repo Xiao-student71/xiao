@@ -244,10 +244,13 @@ int main()
                     pza=0.7*az+0.3*pza; pzv=0.7*vz+0.3*pzv;
                 }
                 double latency = (st[2] > st[1]) ? (st[2]-st[1]) : 0.0;   // 控制滞后≈一帧间隔(ms)
-                double lead = cz/v_shoot*1000.0+50+latency;   // ms（cz单位m，v_shoot单位m/s，乘1000换成ms）
+                double lead = cz/v_shoot*1000.0*cos(pitch_out)+50+latency;   // ms（cz单位m，v_shoot单位m/s，乘1000换成ms）
                 double pred_z = sz[2] + pzv*lead + 0.5*pza*lead*lead;
-                lead = pred_z/v_shoot*1000.0+50+latency;
-                pred_z = sz[2] + pzv*lead + 0.5*pza*lead*lead;
+                //z 方向迭代4次
+                for (int it = 1; it < 4; ++it) {
+                    lead = pred_z/v_shoot*1000.0+50+latency;
+                    pred_z = sz[2] + pzv*lead + 0.5*pza*lead*lead;
+                }
                 double pred_x = sx[2] + pxv*lead + 0.5*pxa*lead*lead;
                 double pred_y = sy[2] + pyv*lead + 0.5*pya*lead*lead;
                 double dy=4.90*(lead/1000.0)*(lead/1000.0);   // 下坠量: 0.5*g*t^2，lead 是ms，先换成秒
@@ -282,7 +285,7 @@ int main()
             Eigen::Vector3d p_world = gimbal * p_imu;
             double new_yaw   = std::atan2(p_world.y(),p_world.x());
             double new_pitch = std::atan2(p_world.z(),std::hypot(p_world.x(),p_world.y()));
-            //用相邻两次解算的差商更新角速度，供无检出帧继续外推
+            
             if (last_ang_t > 0 && t > last_ang_t) {
                 double dts = (t - last_ang_t) / 1000.0;
                 yaw_rate   = (new_yaw   - yaw_out)   / dts;
@@ -294,7 +297,7 @@ int main()
             pitch_out = new_pitch;
             last_ang_t = t;
             detected = true;
-    //先不管俯仰角
+    
             } else {
                 std::cout << "now(" << cx << "," << cy <<","<<cz<< ") frames=" << frames << std::endl;
             }
@@ -303,7 +306,7 @@ int main()
         }
         //lead采用迭代两次的方法，暂时忽略阻力和俯仰角
         //当前仅进行预测，暂未应用卡尔曼滤波
-        `
+        
     }
 
 
