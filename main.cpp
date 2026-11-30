@@ -10,6 +10,7 @@
 #include <Eigen/Geometry>
 #include <opencv2/opencv.hpp>
 #define v_shoot 20.0
+#define shoot_ys 50
 struct pnp
 {
     double u;
@@ -30,7 +31,7 @@ static const char* POOL_PATH = "/tmp/autoaim_contingency_contract_image_pool";
 int main() 
 {
     
-
+    bool shoot=0;
     short assist=10;
     //1.open
     //meta
@@ -103,6 +104,7 @@ int main()
     double pya = 0, pyv = 0;      // 平滑后的y加速度、速度
     double sz[3] = {0,0,0};       // 最近3帧装甲板距离Z
     double pza = 0, pzv = 0;      // 平滑后的z加速度、速度
+    double yaw_out = 0.0, pitch_out = 0.0;   // 最近一次解算出的控制角（跨帧保持，没目标时不会把云台拉回0）
     while(true)
     {
         if(consume_frame(meta->frame,frame))
@@ -113,7 +115,7 @@ int main()
         cv::cvtColor(rgb_img, img, cv::COLOR_RGB2BGR);
         cv::imwrite("/home/xiao/t_p/frame_" + std::to_string(cnt++) + ".png", img);
         std::cout << "saved " << cnt << std::endl;
-        cv::waitKey(200);
+        cv::waitKey(100);
     //--------------------------------------------------------------------------------------------------------------------------------
     //图像解析部分，考虑后续使用双线程
     //1.ROI.范围暂为(0,0,1440,1080)，后续调整相关算法
@@ -238,9 +240,9 @@ int main()
                     pya=0.7*ay+0.3*pya; pyv=0.7*vy+0.3*pyv;
                     pza=0.7*az+0.3*pza; pzv=0.7*vz+0.3*pzv;
                 }
-                double lead = cz/v_shoot;   // ms
+                double lead = cz/v_shoot*1000.0+50;   // ms（cz单位m，v_shoot单位m/s，乘1000换成ms）
                 double pred_z = sz[2] + pzv*lead + 0.5*pza*lead*lead;
-                lead = pred_z/v_shoot;
+                lead = pred_z/v_shoot*1000.0;
                 pred_z = sz[2] + pzv*lead + 0.5*pza*lead*lead;
                 double pred_x = sx[2] + pxv*lead + 0.5*pxa*lead*lead;
                 double pred_y = sy[2] + pyv*lead + 0.5*pya*lead*lead;
@@ -248,19 +250,25 @@ int main()
                 std::cout << "now(" << sx[2] << "," << sy[2] << "," << sz[2] << ") pred("
                           << pred_x << "," << pred_y << "," << pred_z << ") v("
                           << pxv << "," << pyv << "," << pzv<< ")" << std::endl;
-            //坐标变换f--final，本人对四元角理解还不够，此部分用AI辅助生成
+            //坐标变换：像素 -> 相机系方向 -> 云台系 -> 世界系
             double fx=1303.675324;
             double fy=1303.675324;
-            double f_x=pred_x-720;
-            double f_y=pred_y-540;
-            Eigen::Vector3d p_cam(
-                f_x/fx,
-                f_y/fy,
-                1.0
-            );
+            double f_x=pred_x-720.0;      //右为正
+            double f_y=pred_y-580.0;      //下为正,未引用重力，暂用增量代替
+            //相机系：x右 y下 z前
+            if(f_x>-150&&f_x<150&&f_y>-120&&f_y<120)
+            {
+                shoot=true;
+            }
+            Eigen::Vector3d p_cam(f_x/fx, f_y/fy, 1.0);
             p_cam.normalize();
-            Eigen::Vector3d p_imu = p_cam + Eigen::Vector3d(0.060025, 0.002017, 0.196342);
-            
+            //乘上距离再换算到云台系(前,左,上)，最后加相机相对云台的平移(米)
+            Eigen::Vector3d p_imu(
+                 pred_z * p_cam.z(),      //前
+                -pred_z * p_cam.x(),      //左
+                -pred_z * p_cam.y());     //上
+            p_imu += Eigen::Vector3d(0.060025, 0.002017, 0.196342);
+
             Eigen::Quaterniond gimbal(
                 frame.gimbal_quat[0],
                 frame.gimbal_quat[1],
@@ -268,17 +276,8 @@ int main()
                 frame.gimbal_quat[3]
             );
             Eigen::Vector3d p_world = gimbal * p_imu;
-            double yaw = std::atan2(p_world.y(),p_world.x());
-            double pitch = std::atan2(p_world.z(),std::hypot(p_world.x(),p_world.y()));
-    //控制指令
-    ControlCmd cmd;
-    cmd.frame_id=frame.frame_id;
-    cmd.mode=1;
-    cmd.target_yaw=yaw;
-    cmd.target_pitch=pitch;
-    cmd.mode=2;
-    cmd.mode=0;
-    publish_control(meta->control,cmd);
+            yaw_out   = std::atan2(p_world.y(),p_world.x());
+            pitch_out = std::atan2(p_world.z(),std::hypot(p_world.x(),p_world.y()));
     //先不管俯仰角
             } else {
                 std::cout << "now(" << cx << "," << cy <<","<<cz<< ") frames=" << frames << std::endl;
@@ -294,6 +293,14 @@ int main()
 
 
     
+        //控制指令：这一帧算没算出目标都要回，否则仿真器会停在“等待自瞄帧”不再发下一帧
+        ControlCmd cmd;
+        cmd.frame_id = frame.frame_id;
+        cmd.mode = 1+shoot;                    // 1=只瞄 2=瞄+开火
+        cmd.target_yaw = yaw_out;
+        cmd.target_pitch = pitch_out;
+        publish_control(meta->control, cmd);
+        shoot=false;
     }
     }
     return 0;
