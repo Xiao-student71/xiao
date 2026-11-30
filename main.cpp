@@ -8,7 +8,7 @@
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <opencv2/opencv.hpp>
-
+#define v_shoot 20.0
 struct pnp
 {
     double u;
@@ -234,18 +234,21 @@ int main()
                     pya=0.7*ay+0.3*pya; pyv=0.7*vy+0.3*pyv;
                     pza=0.7*az+0.3*pza; pzv=0.7*vz+0.3*pzv;
                 }
-                double lead = 1000.0;   // ms
+                double lead = cz/v_shoot;   // ms
+                double pred_z = sz[2] + pzv*lead + 0.5*pza*lead*lead;
+                lead = pred_z/v_shoot;
+                pred_z = sz[2] + pzv*lead + 0.5*pza*lead*lead;
                 double pred_x = sx[2] + pxv*lead + 0.5*pxa*lead*lead;
                 double pred_y = sy[2] + pyv*lead + 0.5*pya*lead*lead;
-                double pred_z = sz[2] + pzv*lead + 0.5*pza*lead*lead;
+                
                 std::cout << "now(" << sx[2] << "," << sy[2] << "," << sz[2] << ") pred("
                           << pred_x << "," << pred_y << "," << pred_z << ") v("
-                          << pxv << "," << pyv << "," << pzv << ")" << std::endl;
+                          << pxv << "," << pyv << "," << pzv<< ")" << std::endl;
             } else {
-                std::cout << "now(" << cx << "," << cy << ") frames=" << frames << std::endl;
+                std::cout << "now(" << cx << "," << cy <<","<<cz<< ") frames=" << frames << std::endl;
             }
         }
-        //先不管t，一会算
+        //lead采用迭代两次的方法
         //当前仅进行预测，暂未应用卡尔曼滤波
         //目前没想到怎么验证预测值
     }
